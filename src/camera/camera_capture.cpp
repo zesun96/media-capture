@@ -9,6 +9,10 @@
 
 #include "ccap.h"
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "v4l2_input.h"
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -58,8 +62,7 @@ public:
 			}
 			next_frame_due_us_.store(0);
 			last_frame_us_.store(SteadyTimestampMicros());
-			if (!provider_.start()) {
-				SetError("failed to start camera capture");
+			if (!StartProvider(provider_, "failed to start camera capture")) {
 				return false;
 			}
 			running_requested_.store(true);
@@ -121,8 +124,8 @@ public:
 		const bool should_run = running_requested_.load();
 		next_frame_due_us_.store(0);
 		last_frame_us_.store(SteadyTimestampMicros());
-		if (should_run && !replacement.start()) {
-			SetError("failed to start replacement camera device");
+		if (should_run &&
+		    !StartProvider(replacement, "failed to start replacement camera device")) {
 			return false;
 		}
 		provider_.stop();
@@ -143,6 +146,28 @@ public:
 	bool Ready() const noexcept { return ready_; }
 
 private:
+	bool StartProvider(ccap::Provider& provider, const char* failure) {
+#if defined(__linux__) && !defined(__ANDROID__)
+		// ccap starts its callback thread before start() returns. Keep frames out of
+		// the preview and encoder until the driver has confirmed a raw format.
+		negotiating_.store(true);
+		const bool started = provider.start();
+		if (started && !detail::HasV4l2Input(provider)) {
+			provider.stop();
+			negotiating_.store(false);
+			SetError("camera did not negotiate a supported uncompressed V4L2 format");
+			return false;
+		}
+		negotiating_.store(false);
+#else
+		const bool started = provider.start();
+#endif
+		if (!started) {
+			SetError(failure);
+		}
+		return started;
+	}
+
 	bool Configure(ccap::Provider& provider, std::string_view requested_id,
 	               std::string& resolved_id) {
 		if (config_.width == 0 || config_.height == 0 || config_.frames_per_second == 0 ||
@@ -158,6 +183,11 @@ private:
 		provider.set(ccap::PropertyName::PixelFormatOutput, ccap::PixelFormat::BGRA32);
 		provider.set(ccap::PropertyName::FrameOrientation, ccap::FrameOrientation::TopToBottom);
 		provider.setNewFrameCallback([this](const std::shared_ptr<ccap::VideoFrame>& frame) {
+#if defined(__linux__) && !defined(__ANDROID__)
+			if (negotiating_.load()) {
+				return true;
+			}
+#endif
 			if (frame == nullptr || frame->pixelFormat != ccap::PixelFormat::BGRA32 ||
 			    frame->data[0] == nullptr) {
 				SetError("camera backend returned an unsupported frame");
@@ -184,6 +214,12 @@ private:
 			return false;
 		}
 		const auto info = provider.getDeviceInfo();
+#if defined(__linux__) && !defined(__ANDROID__)
+		if (!info || !detail::ConfigureV4l2Input(provider, *info)) {
+			SetError("camera has no supported uncompressed V4L2 format");
+			return false;
+		}
+#endif
 		resolved_id = info.has_value() ? info->deviceName : std::string(requested_id);
 		return true;
 	}
@@ -242,9 +278,8 @@ private:
 			next_frame_due_us_.store(0);
 			last_frame_us_.store(SteadyTimestampMicros());
 			recovery_pending_.store(true);
-			if (!replacement.start()) {
+			if (!StartProvider(replacement, "failed to restart camera device")) {
 				recovery_pending_.store(false);
-				SetError("failed to restart camera device");
 				continue;
 			}
 			provider_ = std::move(replacement);
@@ -286,6 +321,9 @@ private:
 	std::atomic<std::int64_t> last_frame_us_{0};
 	std::atomic_bool running_requested_{false};
 	std::atomic_bool recovery_pending_{false};
+#if defined(__linux__) && !defined(__ANDROID__)
+	std::atomic_bool negotiating_{false};
+#endif
 	std::thread supervisor_;
 	std::mutex supervisor_mutex_;
 	std::condition_variable supervisor_condition_;
