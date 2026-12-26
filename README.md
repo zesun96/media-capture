@@ -14,6 +14,13 @@ Public headers do not expose backend types or include third-party headers. Windo
 screen component by default. On Linux, enable it with `-DMEDIA_CAPTURE_BUILD_SCREEN=ON` after
 installing the X11, XFixes, XTest, and Xinerama development packages.
 
+EnumerateCameraModes(id) lists native resolution, rounded FPS and format combinations on
+Windows and Linux. Windows uses DirectShow MJPEG decoding with a YUYV retry. Linux camera
+builds require libjpeg development headers (such as libjpeg-dev). The V4L2 path decodes
+MJPG into BGRA and falls back to raw input if negotiation or streaming fails. Use the returned
+Linux device path to distinguish identical cameras. Existing camera names remain accepted.
+Run media_capture_camera_devices to inspect modes without starting a stream.
+
 ## Local build
 
 ```powershell

@@ -10,6 +10,7 @@
 #include "ccap.h"
 
 #if defined(__linux__) && !defined(__ANDROID__)
+#include "mjpeg.h"
 #include "v4l2_input.h"
 #endif
 
@@ -33,9 +34,39 @@ std::int64_t SteadyTimestampMicros() {
 
 bool IsCameraAvailable(std::string_view device_id) {
 	const auto devices = EnumerateCameraDevices();
-	return std::any_of(devices.begin(), devices.end(),
-	                   [device_id](const auto& device) { return device.id == device_id; });
+	return std::any_of(devices.begin(), devices.end(), [device_id](const auto& device) {
+		return device.id == device_id || device.label == device_id;
+	});
 }
+
+struct Provider {
+	ccap::Provider raw;
+	std::string id;
+#if defined(__linux__) && !defined(__ANDROID__)
+	std::unique_ptr<detail::Mjpeg> jpeg;
+#endif
+	void stop() {
+#if defined(__linux__) && !defined(__ANDROID__)
+		if (jpeg)
+			return jpeg->Stop();
+#endif
+		raw.stop();
+	}
+	void close() {
+#if defined(__linux__) && !defined(__ANDROID__)
+		jpeg.reset();
+#endif
+		raw.setNewFrameCallback({});
+		raw.close();
+	}
+	bool isStarted() const {
+#if defined(__linux__) && !defined(__ANDROID__)
+		if (jpeg)
+			return jpeg->Running();
+#endif
+		return raw.isStarted();
+	}
+};
 
 class CameraCaptureCcap final : public CameraCapture {
 public:
@@ -47,7 +78,6 @@ public:
 	~CameraCaptureCcap() override {
 		Stop();
 		std::lock_guard<std::mutex> guard(mutex_);
-		provider_.setNewFrameCallback({});
 		provider_.close();
 	}
 
@@ -116,7 +146,7 @@ public:
 		if (device_id == device_id_) {
 			return true;
 		}
-		ccap::Provider replacement;
+		Provider replacement;
 		std::string resolved_id;
 		if (!Configure(replacement, device_id, resolved_id)) {
 			return false;
@@ -129,7 +159,6 @@ public:
 			return false;
 		}
 		provider_.stop();
-		provider_.setNewFrameCallback({});
 		provider_.close();
 		provider_ = std::move(replacement);
 		device_id_ = std::move(resolved_id);
@@ -146,8 +175,16 @@ public:
 	bool Ready() const noexcept { return ready_; }
 
 private:
-	bool StartProvider(ccap::Provider& provider, const char* failure) {
+	bool StartProvider(Provider& backend, const char* failure) {
+		auto& provider = backend.raw;
 #if defined(__linux__) && !defined(__ANDROID__)
+		if (backend.jpeg) {
+			if (backend.jpeg->Start([this](const auto& view) { Deliver(view); }))
+				return true;
+			backend.jpeg.reset();
+			if (!ConfigureRaw(provider, backend.id, backend.id, false))
+				return false;
+		}
 		// ccap starts its callback thread before start() returns. Keep frames out of
 		// the preview and encoder until the driver has confirmed a raw format.
 		negotiating_.store(true);
@@ -159,6 +196,12 @@ private:
 			return false;
 		}
 		negotiating_.store(false);
+#elif defined(_WIN32)
+		bool started = provider.start();
+		if (!started) {
+			backend.close();
+			started = ConfigureRaw(provider, backend.id, backend.id, true) && provider.start();
+		}
 #else
 		const bool started = provider.start();
 #endif
@@ -168,8 +211,7 @@ private:
 		return started;
 	}
 
-	bool Configure(ccap::Provider& provider, std::string_view requested_id,
-	               std::string& resolved_id) {
+	bool Configure(Provider& backend, std::string_view requested_id, std::string& resolved_id) {
 		if (config_.width == 0 || config_.height == 0 || config_.frames_per_second == 0 ||
 		    config_.frames_per_second > 240 ||
 		    config_.width > static_cast<std::uint32_t>(std::numeric_limits<int>::max()) ||
@@ -177,6 +219,35 @@ private:
 			SetError("invalid camera capture dimensions or frame rate");
 			return false;
 		}
+#if defined(__linux__) && !defined(__ANDROID__)
+		if (!std::exchange(force_raw_, false)) {
+			auto jpeg = std::make_unique<detail::Mjpeg>(requested_id);
+			if (jpeg->Open(config_)) {
+				backend.id = resolved_id = jpeg->Name();
+				backend.jpeg = std::move(jpeg);
+				return true;
+			}
+		}
+#endif
+		bool opened = ConfigureRaw(backend.raw, requested_id, resolved_id, false);
+#ifdef _WIN32
+		if (!opened) {
+			backend.close();
+			opened = ConfigureRaw(backend.raw, requested_id, resolved_id, true);
+		}
+#endif
+		if (opened)
+			backend.id = resolved_id;
+		return opened;
+	}
+
+	bool ConfigureRaw(ccap::Provider& provider, std::string_view requested_id,
+	                  std::string& resolved_id, bool yuyv) {
+#ifdef _WIN32
+		// DirectShow inserts its MJPEG decoder when RGB32 is requested from an MJPG pin.
+		provider.set(ccap::PropertyName::PixelFormatInternal,
+		             yuyv ? ccap::PixelFormat::YUYV : ccap::PixelFormat::BGRA32);
+#endif
 		provider.set(ccap::PropertyName::Width, config_.width);
 		provider.set(ccap::PropertyName::Height, config_.height);
 		provider.set(ccap::PropertyName::FrameRate, config_.frames_per_second);
@@ -193,22 +264,22 @@ private:
 				SetError("camera backend returned an unsupported frame");
 				return true;
 			}
-			last_frame_us_.store(SteadyTimestampMicros());
-			if (!ShouldDeliverFrame()) {
-				return true;
-			}
-			try {
-				callback_({frame->data[0], frame->width, frame->height, frame->stride[0],
-				           static_cast<std::int64_t>(frame->timestamp / 1000U), 0, false});
-			} catch (...) {
-				SetError("camera frame callback threw an exception");
-				return true;
-			}
-			if (recovery_pending_.exchange(false)) {
-				SetError({});
-			}
+			Deliver({frame->data[0], frame->width, frame->height, frame->stride[0],
+			         static_cast<std::int64_t>(frame->timestamp / 1000U), 0, false});
 			return true;
 		});
+#if defined(__linux__) && !defined(__ANDROID__)
+		std::string path;
+		{
+			detail::LinuxCamera camera(requested_id);
+			if (camera.fd < 0) {
+				SetError("failed to open V4L2 camera");
+				return false;
+			}
+			path = camera.path;
+		}
+		requested_id = path;
+#endif
 		if (!provider.open(requested_id, false)) {
 			SetError("failed to open camera device");
 			return false;
@@ -222,6 +293,19 @@ private:
 #endif
 		resolved_id = info.has_value() ? info->deviceName : std::string(requested_id);
 		return true;
+	}
+
+	void Deliver(const CameraFrameView& view) {
+		last_frame_us_.store(SteadyTimestampMicros());
+		if (!ShouldDeliverFrame())
+			return;
+		try {
+			callback_(view);
+			if (recovery_pending_.exchange(false))
+				SetError({});
+		} catch (...) {
+			SetError("camera frame callback threw an exception");
+		}
 	}
 
 	void Supervise() noexcept {
@@ -266,11 +350,13 @@ private:
 			if (!running_requested_.load()) {
 				break;
 			}
+#if defined(__linux__) && !defined(__ANDROID__)
+			force_raw_ = provider_.jpeg != nullptr;
+#endif
 			provider_.stop();
-			provider_.setNewFrameCallback({});
 			provider_.close();
 			ready_ = false;
-			ccap::Provider replacement;
+			Provider replacement;
 			std::string resolved_id;
 			if (!Configure(replacement, device_id, resolved_id)) {
 				continue;
@@ -314,7 +400,7 @@ private:
 	mutable std::mutex error_mutex_;
 	CameraCaptureConfig config_;
 	CameraFrameCallback callback_;
-	ccap::Provider provider_;
+	Provider provider_;
 	std::string device_id_;
 	mutable std::string last_error_;
 	std::atomic<std::int64_t> next_frame_due_us_{0};
@@ -328,6 +414,7 @@ private:
 	std::mutex supervisor_mutex_;
 	std::condition_variable supervisor_condition_;
 	bool ready_ = false;
+	bool force_raw_ = false;
 };
 
 } // namespace

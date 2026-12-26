@@ -1,5 +1,10 @@
 @PACKAGE_INIT@
 
+if("@MEDIA_CAPTURE_NEEDS_JPEG@" STREQUAL "ON")
+  include(CMakeFindDependencyMacro)
+  find_dependency(JPEG)
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/media-capture-targets.cmake")
 
 check_required_components(media-capture)

@@ -70,6 +70,7 @@ if(MEDIA_CAPTURE_BUILD_CAMERA)
   add_library(media_capture_camera STATIC
     src/camera/camera_capture.cpp
     src/camera/camera_device.cpp
+    src/camera/camera_modes.cpp
   )
   add_library(media_capture::camera ALIAS media_capture_camera)
   target_compile_features(media_capture_camera PUBLIC cxx_std_20)
@@ -79,6 +80,14 @@ if(MEDIA_CAPTURE_BUILD_CAMERA)
       "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
   )
   target_link_libraries(media_capture_camera PRIVATE ccap)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(JPEG REQUIRED)
+    target_link_libraries(media_capture_camera PRIVATE JPEG::JPEG)
+    set(MEDIA_CAPTURE_NEEDS_JPEG ON)
+  endif()
+  if(WIN32)
+    target_link_libraries(media_capture_camera PRIVATE mfplat mf mfuuid mfreadwrite ole32)
+  endif()
   set_target_properties(media_capture_camera PROPERTIES
     EXPORT_NAME camera
     POSITION_INDEPENDENT_CODE ON

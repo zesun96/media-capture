@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "mjpeg.h"
 #include "v4l2_input.h"
+#include <cstdlib>
 
 int main() {
 	using namespace media_capture::detail;
@@ -33,5 +35,30 @@ int main() {
 	    provider.get(PropertyName::PixelFormatInternal) != static_cast<double>(PixelFormat::NV12)) {
 		return 4;
 	}
-	return 0;
+	unsigned char invalid[] = {0, 1, 2};
+	unsigned char pixels[4]{};
+	if (DecodeJpeg(invalid, sizeof(invalid), 1, 1, pixels))
+		return 5;
+	jpeg_compress_struct encoder{};
+	jpeg_error_mgr error{};
+	encoder.err = jpeg_std_error(&error);
+	jpeg_create_compress(&encoder);
+	unsigned char* data = nullptr;
+	unsigned long length = 0;
+	jpeg_mem_dest(&encoder, &data, &length);
+	encoder.image_width = encoder.image_height = 1;
+	encoder.input_components = 3;
+	encoder.in_color_space = JCS_RGB;
+	jpeg_set_defaults(&encoder);
+	jpeg_start_compress(&encoder, TRUE);
+	unsigned char red[] = {255, 0, 0};
+	auto* row = red;
+	jpeg_write_scanlines(&encoder, &row, 1);
+	jpeg_finish_compress(&encoder);
+	jpeg_destroy_compress(&encoder);
+	const bool valid = !DecodeJpeg(data, length, 2, 1, pixels) &&
+	                   DecodeJpeg(data, length, 1, 1, pixels) && pixels[0] < 5 && pixels[2] > 250 &&
+	                   pixels[3] == 255;
+	std::free(data);
+	return valid ? 0 : 6;
 }
