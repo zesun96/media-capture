@@ -1,7 +1,7 @@
 # CameraCapture v1.7.4 clears m_isRunning when ReadSample fails. Its stop()
 # then skips joining the finished worker, so std::thread destruction terminates
 # the process. Compile a corrected copy without changing the dependency checkout.
-function(media_capture_fix_msmf_stop)
+function(media_capture_configure_msmf)
   set(source "${MEDIA_CAPTURE_CAMERA_CAPTURE_SOURCE_DIR}/src/ccap_imp_windows_msmf.cpp")
   if(NOT EXISTS "${source}")
     return()
@@ -22,6 +22,18 @@ function(media_capture_fix_msmf_stop)
 
     m_shouldStop = true;]=])
   string(REPLACE "${old}" "${new}" fixed "${original}")
+  # Requesting RGB32 directly can keep the camera's default resolution.
+  # Select the native input first, then let the reader negotiate conversion.
+  set(old [=[    std::vector<GUID> subtypesToTry;
+    appendUniqueSubtype(subtypesToTry, preferredSubtypeForPixelFormat(preferredPixelFormat));]=])
+  set(new [=[    // Readers that reject native input can still accept the converted output below.
+    (void)m_sourceReader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+                                             nullptr, selected->mediaType);
+
+]=])
+  if(NOT fixed MATCHES "selected->mediaType")
+    string(REPLACE "${old}" "${new}${old}" fixed "${fixed}")
+  endif()
   if(fixed STREQUAL original)
     return()
   endif()
