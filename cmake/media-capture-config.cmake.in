@@ -5,6 +5,12 @@ if("@MEDIA_CAPTURE_NEEDS_JPEG@" STREQUAL "ON")
   find_dependency(JPEG)
 endif()
 
+if("@MEDIA_CAPTURE_NEEDS_PORTAL@" STREQUAL "ON")
+  include(CMakeFindDependencyMacro)
+  find_dependency(PkgConfig)
+  pkg_check_modules(Portal REQUIRED IMPORTED_TARGET libportal>=0.7 gstreamer-app-1.0 gstreamer-video-1.0)
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/media-capture-targets.cmake")
 
 check_required_components(media-capture)

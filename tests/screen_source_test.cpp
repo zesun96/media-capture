@@ -36,6 +36,10 @@ int main() {
 	const auto sources = media_capture::EnumerateScreenSources();
 	std::set<std::string> ids;
 	for (const auto& source : sources) {
+		if (source.id == "portal:desktop") {
+			if (sources.size() != 1 || source.width || source.height || source.label.empty()) return 2;
+			continue;
+		}
 		if (!Check(!source.id.empty(), "source ID is empty") ||
 		    !Check(source.width > 0, "source width is invalid") ||
 		    !Check(source.height > 0, "source height is invalid") ||

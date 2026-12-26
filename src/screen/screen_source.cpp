@@ -8,6 +8,7 @@
 #include "ScreenCapture.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <string_view>
@@ -32,6 +33,19 @@ std::uint32_t PositiveDimension(int value) {
 std::vector<ScreenSourceInfo> EnumerateScreenSources() {
 	using namespace SL::Screen_Capture;
 	std::vector<ScreenSourceInfo> result;
+#if defined(__linux__) && !defined(__ANDROID__)
+	const auto* session = std::getenv("XDG_SESSION_TYPE");
+	const auto* display = std::getenv("WAYLAND_DISPLAY");
+	if ((session && std::string_view(session) == "wayland") || (display && *display)) {
+		// XWayland's root window is not the compositor's framebuffer. Only the portal can
+		// supply the actual dimensions and source after the user selects what to share.
+#ifdef MEDIA_CAPTURE_HAS_PORTAL
+		result.push_back({"portal:desktop", "Choose a screen or window", ScreenSourceKind::Monitor});
+#endif
+		return result;
+	}
+	if (!std::getenv("DISPLAY")) return result;
+#endif
 	const auto monitors = GetMonitors();
 	const auto windows = GetWindows();
 	result.reserve(monitors.size() + windows.size());

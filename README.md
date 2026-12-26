@@ -13,6 +13,10 @@ Implemented components:
 Public headers do not expose backend types or include third-party headers. Windows builds the
 screen component by default. On Linux, enable it with `-DMEDIA_CAPTURE_BUILD_SCREEN=ON` after
 installing the X11, XFixes, XTest, and Xinerama development packages.
+Wayland also requires libportal 0.7+, GStreamer app/video development files and
+the PipeWire GStreamer plugin at runtime. Set MEDIA_CAPTURE_WAYLAND=OFF for an X11-only
+build. The Wayland source portal:desktop starts asynchronously and opens the system picker.
+Its size is unknown until the first frame. Do not start this source for a thumbnail.
 
 EnumerateCameraModes(id) lists native resolution, rounded FPS and format combinations on
 Windows and Linux. Windows uses DirectShow MJPEG decoding with a YUYV retry. Linux camera

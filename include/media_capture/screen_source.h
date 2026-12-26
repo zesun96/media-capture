@@ -26,6 +26,8 @@ struct ScreenSourceInfo {
 	std::uint32_t height = 0;
 };
 
+// Wayland offers "portal:desktop". Its dimensions are unknown (zero) until the user
+// chooses a monitor or window. Never start this source to generate a thumbnail.
 std::vector<ScreenSourceInfo> EnumerateScreenSources();
 
 } // namespace media_capture

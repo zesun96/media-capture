@@ -115,6 +115,15 @@ if(MEDIA_CAPTURE_BUILD_SCREEN)
     )
   elseif(UNIX AND NOT APPLE)
     find_package(X11 REQUIRED)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      option(MEDIA_CAPTURE_WAYLAND "Capture via the desktop portal and PipeWire" ON)
+      if(MEDIA_CAPTURE_WAYLAND)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(Portal REQUIRED IMPORTED_TARGET libportal>=0.7 gstreamer-app-1.0 gstreamer-video-1.0)
+        list(APPEND MEDIA_CAPTURE_SCREEN_SOURCES src/screen/portal_capture.cpp)
+        set(MEDIA_CAPTURE_NEEDS_PORTAL ON)
+      endif()
+    endif()
     list(APPEND MEDIA_CAPTURE_SCREEN_SOURCES
       ${MEDIA_CAPTURE_SCREEN_CAPTURE_LITE_SOURCE_DIR}/src_cpp/linux/X11FrameProcessor.cpp
       ${MEDIA_CAPTURE_SCREEN_CAPTURE_LITE_SOURCE_DIR}/src_cpp/linux/X11MouseProcessor.cpp
@@ -128,6 +137,10 @@ if(MEDIA_CAPTURE_BUILD_SCREEN)
 
   add_library(media_capture_screen STATIC ${MEDIA_CAPTURE_SCREEN_SOURCES})
   add_library(media_capture::screen ALIAS media_capture_screen)
+  if(MEDIA_CAPTURE_NEEDS_PORTAL)
+    target_link_libraries(media_capture_screen PRIVATE PkgConfig::Portal)
+    target_compile_definitions(media_capture_screen PRIVATE MEDIA_CAPTURE_HAS_PORTAL)
+  endif()
   target_compile_features(media_capture_screen PUBLIC cxx_std_20)
   target_include_directories(media_capture_screen
     PUBLIC

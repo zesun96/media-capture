@@ -34,6 +34,9 @@
 #include <vector>
 
 namespace media_capture {
+#ifdef MEDIA_CAPTURE_HAS_PORTAL
+std::unique_ptr<ScreenCapture> CreatePortalCapture(ScreenCaptureConfig, ScreenFrameCallback);
+#endif
 namespace {
 
 using namespace SL::Screen_Capture;
@@ -340,6 +343,10 @@ std::unique_ptr<ScreenCapture> CreateScreenCapture(ScreenCaptureConfig config,
 	    config.frames_per_second > 60 || !callback) {
 		return nullptr;
 	}
+#ifdef MEDIA_CAPTURE_HAS_PORTAL
+	if (config.source_id == "portal:desktop")
+		return CreatePortalCapture(std::move(config), std::move(callback));
+#endif
 	return std::make_unique<ScreenCaptureLiteCapture>(std::move(config), std::move(callback));
 }
 
